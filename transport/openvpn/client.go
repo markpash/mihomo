@@ -302,6 +302,29 @@ func (c *Client) doKeyExchange(ctx context.Context) (*PushReply, error) {
 	if _, err := c.tlsConn.Load().Write(clientBytes); err != nil {
 		return nil, fmt.Errorf("write key method 2 client record: %w", err)
 	}
+	if c.push == nil {
+		// Pre-2.6 servers send an options-only KM2 record and reply to
+		// PUSH_REQUEST only after deferred auth completes, so mirror the
+		// reference client: re-send PUSH_REQUEST on PUSH_REQUEST_INTERVAL
+		// until the exchange finishes. The eventual PUSH_REPLY also
+		// delimits the shortened KM2 record for the parser.
+		pushCtx, stopPushRequests := context.WithCancel(ctx)
+		defer stopPushRequests()
+		go func() {
+			ticker := time.NewTicker(5 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-pushCtx.Done():
+					return
+				case <-ticker.C:
+					if conn := c.tlsConn.Load(); conn != nil {
+						_, _ = conn.Write([]byte(PushRequest + "\x00"))
+					}
+				}
+			}
+		}()
+	}
 	serverRecord, err := c.readServerKeyMethod(ctx)
 	if err != nil {
 		return nil, err
